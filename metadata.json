@@ -1,0 +1,6 @@
+{
+  "name": "Meta AutoTask",
+  "description": "Browser automation and Lemur-style WebView extension manager for Meta AI, Gmail-to-TempMail switching, Muse AI verification, and 2FA setup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

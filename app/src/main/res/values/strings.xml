@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Meta AutoTask</string>
+    <string name="banner_title">Meta AI AutoTask</string>
+    <string name="banner_subtitle">Gmail → Edit OTP → TempMail → Muse AI</string>
+    <string name="banner_action">Extensions</string>
+    <string name="password_label">Account Password (min 6 chars)</string>
+    <string name="password_placeholder">Enter account password</string>
+    <string name="btn_start">Start</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_wipe">Wipe</string>
+    <string name="browser_ready_title">Browser Ready</string>
+    <string name="browser_ready_desc">Enter password, select 2FA country, and tap Start to begin Meta AI automation.</string>
+    <string name="log_header">LIVE EXECUTION LOG</string>
+    <string name="log_ready_placeholder">Ready. Enter password, select 2FA country, and tap Start.</string>
+    <string name="nav_runner">Runner</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_extensions">Extensions</string>
+    <string name="nav_config">Config</string>
+</resources>
