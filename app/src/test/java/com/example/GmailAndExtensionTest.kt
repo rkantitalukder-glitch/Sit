@@ -35,4 +35,14 @@ class GmailAndExtensionTest {
         val bdPhone = GmailGenerator.generatePhoneNumberForCountry("BD")
         assertEquals(11, bdPhone.length)
     }
+
+    @Test
+    fun `muse checkpoint script includes human verification captcha selfie and waitlist checks`() {
+        val checkpointJs = com.example.engine.DomScripts.getMuseCheckpointStateScript()
+        assertTrue(checkpointJs.contains("needsHumanConfirm"))
+        assertTrue(checkpointJs.contains("needsSelfieUpload"))
+        assertTrue(checkpointJs.contains("captchaSolved"))
+        assertTrue(checkpointJs.contains("join the waiting list for muse"))
+        assertTrue(checkpointJs.contains("hasUploadedPreview"))
+    }
 }

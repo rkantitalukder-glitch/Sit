@@ -2,10 +2,12 @@ package com.example
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -18,7 +20,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,7 +60,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +79,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.AppTab
+import com.example.data.model.RunnerStatus
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.screens.ConfigScreen
@@ -153,6 +160,23 @@ fun MetaAutoTaskRoot(viewModel: MainViewModel = viewModel()) {
         }
     }
 
+    var pendingWebFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val webManualPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        pendingWebFileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+        pendingWebFileCallback = null
+    }
+
+    val configSelfiePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.updateCustomSelfieFromUri(uri)
+        }
+    }
+
     val persistentWebView = remember {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -163,6 +187,7 @@ fun MetaAutoTaskRoot(viewModel: MainViewModel = viewModel()) {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                allowFileAccess = true
                 javaScriptCanOpenWindowsAutomatically = true
                 setSupportMultipleWindows(false)
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -172,7 +197,38 @@ fun MetaAutoTaskRoot(viewModel: MainViewModel = viewModel()) {
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(viewModel.extensionBridge, "AndroidExtBridge")
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (filePathCallback == null) return false
+                    val isAutoRunning = viewModel.uiState.value.status == RunnerStatus.RUNNING ||
+                        viewModel.isAwaitingSelfieUpload()
+                    if (isAutoRunning) {
+                        val selfieUri = runCatching {
+                            val file = viewModel.getSelfieUploadFile()
+                            FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file
+                            )
+                        }.getOrNull()
+                        if (selfieUri != null) {
+                            filePathCallback.onReceiveValue(arrayOf(selfieUri))
+                            viewModel.consumeSelfieUploadFlag()
+                            return true
+                        }
+                    }
+                    pendingWebFileCallback?.onReceiveValue(null)
+                    pendingWebFileCallback = filePathCallback
+                    webManualPhotoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                    return true
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
@@ -188,6 +244,8 @@ fun MetaAutoTaskRoot(viewModel: MainViewModel = viewModel()) {
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
+                    viewModel.shouldInterceptExtensionRequest(request)?.let { return it }
+
                     val u = request.url.toString().lowercase()
                     if (viewModel.uiState.value.settings.blockMedia &&
                         (u.endsWith(".mp4") || u.endsWith(".webm") || u.endsWith(".mp3"))
@@ -292,6 +350,14 @@ fun MetaAutoTaskRoot(viewModel: MainViewModel = viewModel()) {
 
                 AppTab.CONFIG -> ConfigScreen(
                     settings = uiState.settings,
+                    selfieFile = viewModel.getSelfieUploadFile(),
+                    selfieVersion = uiState.selfieVersion,
+                    onPickSelfie = {
+                        configSelfiePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onResetSelfie = viewModel::resetSelfieToDefault,
                     onUpdateSettings = viewModel::updateSettings
                 )
             }

@@ -134,6 +134,8 @@ data class LogEntry(
 data class ExtensionContentScript(
     val matches: List<String>,
     val excludeMatches: List<String> = emptyList(),
+    val jsFiles: List<String> = emptyList(),
+    val cssFiles: List<String> = emptyList(),
     val jsContents: List<Pair<String, String>> = emptyList(),
     val cssContents: List<Pair<String, String>> = emptyList(),
     val runAt: String = "document_idle",
@@ -150,10 +152,17 @@ data class BrowserExtension(
     val permissions: List<String>,
     val hostPermissions: List<String>,
     val contentScripts: List<ExtensionContentScript>,
+    val popupPath: String? = null,
+    val iconPath: String? = null,
+    val backgroundPath: String? = null,
     val popupHtml: String? = null,
     val popupScriptFiles: Map<String, String> = emptyMap(),
     val backgroundScript: String? = null,
     val manifestJson: String = "",
+    val fileCount: Int = 0,
+    val totalBytes: Long = 0L,
+    val defaultLocale: String = "en",
+    val installDirName: String = "",
     val installedAt: Long = System.currentTimeMillis()
 )
 
@@ -166,5 +175,6 @@ data class AppSettings(
     val desktopUserAgent: Boolean = false,
     val autoLoop: Boolean = true,
     val blockMedia: Boolean = true,
-    val pollTimeoutSec: Int = 120
+    val pollTimeoutSec: Int = 120,
+    val useCustomSelfie: Boolean = false
 )

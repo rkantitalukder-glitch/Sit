@@ -42,6 +42,11 @@ class MetaAutomationEngine(
 
     @Volatile
     private var isRunning: Boolean = false
+
+    @Volatile
+    var isAwaitingSelfieUpload: Boolean = false
+        private set
+
     private var doneCount: Int = 0
 
     private data class CycleContext(
@@ -118,10 +123,15 @@ class MetaAutomationEngine(
 
     fun stop() {
         isRunning = false
+        isAwaitingSelfieUpload = false
         runJob?.cancel()
         runJob = null
         onLog("Automation stopped by user.", LogLevel.WARN)
         onProgress(EngineProgress(RunnerStatus.STOPPED, "stopped", bridge.currentUrl, doneCount))
+    }
+
+    fun consumeSelfieUploadFlag() {
+        isAwaitingSelfieUpload = false
     }
 
     suspend fun wipeNow() {
@@ -431,17 +441,23 @@ class MetaAutomationEngine(
                 throw IllegalStateException("Failed to fill Muse OTP")
             }
             delay(600)
-            val state = bridge.evaluateJson(DomScripts.getMuseVerificationStateScript())
+            val state = bridge.evaluateJson(DomScripts.getMuseCheckpointStateScript())
             if (state?.optBoolean("onWaitlist", false) != true &&
                 state?.optBoolean("hasEnabledSubmitBtn", false) == true
             ) {
                 runCatching { clickElement(listOf("Confirm", "Verify", "Continue", "Next", "button[type=\"submit\"]")) }
             }
 
-            val deadline = System.currentTimeMillis() + 30_000L
+            val deadline = System.currentTimeMillis() + 20_000L
             while (System.currentTimeMillis() < deadline && isRunning) {
-                val st = bridge.evaluateJson(DomScripts.getMuseVerificationStateScript())
-                if (st?.optBoolean("onWaitlist", false) == true) break
+                val st = bridge.evaluateJson(DomScripts.getMuseCheckpointStateScript())
+                if (st?.optBoolean("onWaitlist", false) == true ||
+                    st?.optBoolean("needsHumanConfirm", false) == true ||
+                    st?.optBoolean("hasCaptcha", false) == true ||
+                    st?.optBoolean("needsSelfieUpload", false) == true
+                ) {
+                    break
+                }
                 if (st?.optBoolean("hasError", false) == true) {
                     throw IllegalStateException("Muse error: ${st.optString("errorText")}")
                 }
@@ -449,20 +465,25 @@ class MetaAutomationEngine(
             }
         }
 
+        step("muse_verification_flow") {
+            handleMuseHumanCaptchaAndSelfie()
+        }
+
         step("waitlist_check") {
-            val st = bridge.evaluateJson(DomScripts.getMuseVerificationStateScript())
+            val st = bridge.evaluateJson(DomScripts.getMuseCheckpointStateScript())
             if (st?.optBoolean("onWaitlist", false) != true) {
                 waitForElement(
                     listOf(
                         "Join the waiting list for Muse",
                         "Join waiting list",
+                        "Join the waitlist for Muse",
                         "You're on the waiting list",
                         "isn't available in your country"
                     ),
-                    12000
+                    45_000
                 ) ?: throw IllegalStateException("Muse waitlist screen not detected")
             }
-            onLog("Entered Muse AI waitlist successfully!", LogLevel.SUCCESS)
+            onLog("Entered Muse AI waitlist! Starting 2FA phone setup...", LogLevel.SUCCESS)
         }
 
         step("open_2fa_url") {
@@ -582,6 +603,153 @@ class MetaAutomationEngine(
             throw IllegalStateException("Rate limit detected: ${limitRes.optString("reason")}")
         }
         block()
+    }
+
+    private suspend fun handleMuseHumanCaptchaAndSelfie() {
+        var loggedHuman = false
+        var loggedCaptcha = false
+        var loggedSelfie = false
+        var selfieInjectAttempted = false
+        var selfieConfirmClicked = false
+
+        val deadline = System.currentTimeMillis() + 180_000L
+        try {
+            while (System.currentTimeMillis() < deadline && isRunning) {
+                val st = bridge.evaluateJson(DomScripts.getMuseCheckpointStateScript()) ?: run {
+                    delay(500)
+                    continue
+                }
+
+                if (st.optBoolean("onWaitlist", false)) {
+                    onLog("Waitlist page reached after verification!", LogLevel.SUCCESS)
+                    return
+                }
+                if (st.optBoolean("hasError", false)) {
+                    throw IllegalStateException("Muse verification error: ${st.optString("errorText")}")
+                }
+
+                val needsHuman = st.optBoolean("needsHumanConfirm", false)
+                val hasCaptcha = st.optBoolean("hasCaptcha", false)
+                val captchaSolved = st.optBoolean("captchaSolved", false)
+                val needsSelfie = st.optBoolean("needsSelfieUpload", false)
+                val hasUploadedPreview = st.optBoolean("hasUploadedPreview", false)
+                val hasEnabledSubmit = st.optBoolean("hasEnabledSubmitBtn", false)
+
+                when {
+                    needsHuman -> {
+                        if (!loggedHuman) {
+                            onLog("Human verification detected! Clicking Confirm...", LogLevel.INFO)
+                            loggedHuman = true
+                        }
+                        runCatching {
+                            clickElement(
+                                listOf(
+                                    "Confirm",
+                                    "Continue",
+                                    "Start",
+                                    "Verify",
+                                    "Next",
+                                    "button[type=\"submit\"]"
+                                )
+                            )
+                        }
+                        delay(1200)
+                    }
+
+                    hasCaptcha -> {
+                        if (!loggedCaptcha) {
+                            onLog("Captcha challenge detected. Waiting for Captcha Solver extension to complete...", LogLevel.INFO)
+                            loggedCaptcha = true
+                        }
+                        if (captchaSolved && hasEnabledSubmit) {
+                            onLog("Captcha solved! Clicking Continue / Confirm...", LogLevel.SUCCESS)
+                            runCatching {
+                                clickElement(listOf("Confirm", "Continue", "Verify", "Submit", "Next", "button[type=\"submit\"]"))
+                            }
+                            delay(1200)
+                        } else {
+                            delay(700)
+                        }
+                    }
+
+                    needsSelfie -> {
+                        if (!loggedSelfie) {
+                            onLog("Upload your selfie screen detected! Attaching selfie photo...", LogLevel.INFO)
+                            loggedSelfie = true
+                        }
+
+                        if (!hasUploadedPreview && !selfieInjectAttempted) {
+                            selfieInjectAttempted = true
+                            val selfieFile = storage.ensureSelfieUploadFile()
+                            val b64 = android.util.Base64.encodeToString(
+                                selfieFile.readBytes(),
+                                android.util.Base64.NO_WRAP
+                            )
+                            val dtRes = bridge.evaluateJson(
+                                DomScripts.injectSelfieFileDataTransferScript(b64, "selfie.jpg")
+                            )
+                            val dtOk = dtRes?.optBoolean("ok", false) == true &&
+                                (dtRes.optInt("count", 0) > 0)
+                            delay(650)
+
+                            val afterDt = bridge.evaluateJson(DomScripts.getMuseCheckpointStateScript())
+                            val previewReady = afterDt?.optBoolean("hasUploadedPreview", false) == true
+                            if (!dtOk || !previewReady) {
+                                // Trigger native WebChromeClient.onShowFileChooser via real MotionEvent tap
+                                isAwaitingSelfieUpload = true
+                                val uploadTargets = listOf(
+                                    "Upload photo",
+                                    "Upload your selfie",
+                                    "Upload a selfie",
+                                    "Take selfie",
+                                    "Choose photo",
+                                    "Choose file",
+                                    "Select photo",
+                                    "Upload",
+                                    "input[type=\"file\"]"
+                                )
+                                val pt = bridge.evaluateJson(DomScripts.getElementTapPointScript(uploadTargets))
+                                if (pt?.optBoolean("ok", false) == true) {
+                                    bridge.tapCssPoint(
+                                        pt.optDouble("x", 0.0).toFloat(),
+                                        pt.optDouble("y", 0.0).toFloat()
+                                    )
+                                } else {
+                                    runCatching { clickElement(uploadTargets) }
+                                }
+                                delay(1600)
+                            }
+                        } else if (hasUploadedPreview || hasEnabledSubmit) {
+                            if (!selfieConfirmClicked) {
+                                selfieConfirmClicked = true
+                                onLog("Selfie attached! Clicking Confirm & waiting for waitlist...", LogLevel.SUCCESS)
+                                runCatching {
+                                    clickElement(listOf("Confirm", "Submit", "Continue", "Next", "button[type=\"submit\"]"))
+                                }
+                                delay(1600)
+                            } else {
+                                // Loading after selfie confirm
+                                delay(800)
+                            }
+                        } else {
+                            // Reset injection flag if still waiting for file attachment after retry
+                            delay(900)
+                            if (st.optBoolean("hasFileInput", false) && !hasUploadedPreview) {
+                                selfieInjectAttempted = false
+                            }
+                        }
+                    }
+
+                    else -> {
+                        // Loading transition between OTP -> Human Verification -> Captcha -> Selfie -> Waitlist
+                        delay(600)
+                    }
+                }
+            }
+            throw IllegalStateException("Muse verification flow timed out before reaching waitlist")
+        } finally {
+            isAwaitingSelfieUpload = false
+        }
     }
 
     private suspend fun waitForPageReady(timeoutMs: Long) {

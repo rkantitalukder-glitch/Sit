@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -40,7 +42,8 @@ data class MainUiState(
     val isControlsExpanded: Boolean = true,
     val isLogsExpanded: Boolean = true,
     val showLiveBrowser: Boolean = false,
-    val statusBannerMessage: String? = null
+    val statusBannerMessage: String? = null,
+    val selfieVersion: Int = 0
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -76,11 +79,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     )
 
-    val extensionBridge = extensionManager.AndroidExtensionBridge { extLog ->
-        appendLog(extLog, LogLevel.INFO)
-    }
+    val extensionBridge = extensionManager.AndroidExtensionBridge(
+        onLog = { extLog -> appendLog(extLog, LogLevel.INFO) },
+        onStorageChanged = { extId, changesJson ->
+            webViewBridge.runOnMain {
+                webViewBridge.webView?.evaluateJavascript(
+                    extensionManager.buildStorageChangedDispatchJs(extId, changesJson),
+                    null
+                )
+            }
+        },
+        manifestProvider = { extId ->
+            _uiState.value.extensions.firstOrNull { it.id == extId }?.manifestJson ?: "{}"
+        }
+    )
 
     init {
+        runCatching { storage.ensureSelfieUploadFile() }
         val loadedSettings = storage.loadSettings()
         val loadedAccounts = storage.loadSavedAccounts()
         val loadedExtensions = storage.loadExtensions { extensionManager.buildBuiltInExtension() }
@@ -236,9 +251,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(extensions = updated) }
     }
 
+    fun shouldInterceptExtensionRequest(request: WebResourceRequest): WebResourceResponse? {
+        return extensionManager.shouldInterceptExtensionRequest(request, _uiState.value.extensions)
+    }
+
+    fun isAwaitingSelfieUpload(): Boolean = engine.isAwaitingSelfieUpload
+
+    fun consumeSelfieUploadFlag() = engine.consumeSelfieUploadFlag()
+
+    fun getSelfieUploadFile(): java.io.File = storage.ensureSelfieUploadFile()
+
+    fun updateCustomSelfieFromUri(uri: Uri) {
+        runCatching {
+            val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Cannot open selected image")
+            storage.saveCustomSelfieBytes(bytes)
+            updateSettings { it.copy(useCustomSelfie = true) }
+            _uiState.update {
+                it.copy(
+                    selfieVersion = it.selfieVersion + 1,
+                    statusBannerMessage = "Updated verification selfie photo"
+                )
+            }
+            appendLog("Updated selfie photo for Muse human verification.", LogLevel.SUCCESS)
+        }.onFailure { err ->
+            _uiState.update { it.copy(statusBannerMessage = err.message ?: "Failed to load image") }
+        }
+    }
+
+    fun resetSelfieToDefault() {
+        runCatching {
+            storage.resetSelfieToDefault()
+            updateSettings { it.copy(useCustomSelfie = false) }
+            _uiState.update {
+                it.copy(
+                    selfieVersion = it.selfieVersion + 1,
+                    statusBannerMessage = "Restored default selfie photo"
+                )
+            }
+        }
+    }
+
     fun removeExtension(extId: String) {
         val target = _uiState.value.extensions.firstOrNull { it.id == extId } ?: return
         if (target.isBuiltIn) return
+        storage.deleteExtensionDir(target.installDirName)
         val updated = _uiState.value.extensions.filterNot { it.id == extId }
         storage.saveExtensions(updated)
         _uiState.update {

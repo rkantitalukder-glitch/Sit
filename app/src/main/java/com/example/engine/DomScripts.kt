@@ -679,6 +679,179 @@ object DomScripts {
         })();
     """.trimIndent()
 
+    fun getMuseCheckpointStateScript(): String = """
+        (function(){
+          const queryDeep = (s) => {
+            const out = [];
+            const visit = (root) => {
+              if (!root || typeof root.querySelectorAll !== 'function') return;
+              try { out.push(...Array.from(root.querySelectorAll(s))); } catch { return; }
+              const all = root.querySelectorAll('*');
+              for (let i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+            };
+            visit(document);
+            return out;
+          };
+          const isVisible = (node) => {
+            if (!node) return false;
+            if (node.closest && node.closest('[aria-hidden="true"]')) return false;
+            let cur = node;
+            while (cur && cur.nodeType === 1) {
+              const s = window.getComputedStyle(cur);
+              if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+              cur = cur.parentElement;
+            }
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const url = window.location.href || '';
+          const bodyLower = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').toLowerCase();
+          const waitlistPhrases = ['join the waiting list for muse', 'join waiting list', 'join the waitlist for muse', 'join the waitlist', "you're on the waiting list", "you've joined the waiting list", "isn't available in your country", 'not available in your country or region'];
+          const onWaitlist = waitlistPhrases.some(p => bodyLower.includes(p)) || (url.toLowerCase().includes('muse.ai/access') && !bodyLower.includes('enter your code') && !bodyLower.includes('selfie') && !bodyLower.includes('human verification'));
+
+          const errorPhrases = ['incorrect code', 'invalid code', 'wrong code', 'code has expired', 'code expired', "that code didn't work"];
+          const matchedError = errorPhrases.find(p => bodyLower.includes(p)) || '';
+
+          const otpInputs = queryDeep('input:not([type="hidden"]):not([type="password"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])').filter(n => isVisible(n) && !n.disabled && !n.readOnly);
+          const btns = queryDeep('button, [role="button"], input[type="submit"]').filter(isVisible);
+          const submitBtns = btns.filter(n => {
+            const l = (n.innerText || n.textContent || n.value || '').trim().toLowerCase();
+            return n.type === 'submit' || ['confirm','verify','continue','next','submit'].some(s => l.includes(s));
+          });
+          const hasEnabledSubmit = submitBtns.some(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+
+          const fileInputs = queryDeep('input[type="file"]');
+          const hasFileInput = fileInputs.length > 0;
+          const fileAttachedCount = fileInputs.reduce((acc, inp) => acc + (inp.files ? inp.files.length : 0), 0);
+          const hasBlobPreview = queryDeep('img').some(img => {
+            const src = (img.getAttribute('src') || '').toLowerCase();
+            return (src.startsWith('blob:') || src.startsWith('data:image')) && isVisible(img);
+          });
+
+          const selfiePhrases = ['upload your selfie', 'upload a selfie', 'take a selfie', 'upload photo', 'upload a photo', 'selfie'];
+          const needsSelfieUpload = !onWaitlist && (selfiePhrases.some(p => bodyLower.includes(p)) || hasFileInput);
+
+          const captchaFrames = queryDeep('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="arkose" i], iframe[src*="turnstile" i], iframe[title*="recaptcha" i], [class*="g-recaptcha"], [class*="h-captcha"], [data-sitekey]').filter(isVisible);
+          const captchaTokens = queryDeep('textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"]');
+          const hasTokenValue = captchaTokens.some(t => (t.value || '').trim().length > 10);
+          const captchaPhrases = ["i'm not a robot", 'complete the captcha', 'solve the puzzle', 'verify you are human'];
+          const hasCaptcha = !onWaitlist && (captchaFrames.length > 0 || captchaPhrases.some(p => bodyLower.includes(p)));
+
+          const humanPhrases = ['human verification', "confirm you're human", 'confirm you are human', "help us confirm", "let's confirm it's you", 'confirm your identity', 'security check', 'suspended', 'appeal'];
+          const needsHumanConfirm = !onWaitlist && !needsSelfieUpload && !hasCaptcha && humanPhrases.some(p => bodyLower.includes(p));
+
+          const hasSpinner = queryDeep('[role="progressbar"], [aria-busy="true"]').some(isVisible);
+          return JSON.stringify({
+            url: url,
+            onWaitlist: onWaitlist,
+            hasError: Boolean(matchedError),
+            errorText: matchedError,
+            isLoading: document.readyState !== 'complete' || hasSpinner,
+            hasEnabledOtpInputs: otpInputs.length > 0,
+            hasEnabledSubmitBtn: hasEnabledSubmit,
+            needsHumanConfirm: needsHumanConfirm,
+            hasCaptcha: hasCaptcha,
+            captchaSolved: hasTokenValue,
+            needsSelfieUpload: needsSelfieUpload,
+            hasFileInput: hasFileInput,
+            hasUploadedPreview: fileAttachedCount > 0 || hasBlobPreview
+          });
+        })();
+    """.trimIndent()
+
+    fun injectSelfieFileDataTransferScript(base64Jpeg: String, fileName: String = "selfie.jpg"): String {
+        val b64Json = JSONObject.quote(base64Jpeg)
+        val nameJson = JSONObject.quote(fileName)
+        return """
+        (function(b64, fname){
+          const queryDeep = (s) => {
+            const out = [];
+            const visit = (root) => {
+              if (!root || typeof root.querySelectorAll !== 'function') return;
+              try { out.push(...Array.from(root.querySelectorAll(s))); } catch { return; }
+              const all = root.querySelectorAll('*');
+              for (let i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+            };
+            visit(document);
+            return out;
+          };
+          const inputs = queryDeep('input[type="file"]');
+          if (!inputs.length) return JSON.stringify({ ok: false, reason: 'no_file_input' });
+          try {
+            const binStr = atob(b64);
+            const len = binStr.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+            const file = new File([bytes], fname, { type: 'image/jpeg', lastModified: Date.now() });
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            let applied = 0;
+            for (const inp of inputs) {
+              try {
+                inp.files = dt.files;
+                inp.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                inp.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                applied++;
+              } catch {}
+            }
+            return JSON.stringify({ ok: applied > 0, applied: applied, count: inputs[0].files ? inputs[0].files.length : 0 });
+          } catch (e) {
+            return JSON.stringify({ ok: false, reason: String(e) });
+          }
+        })($b64Json, $nameJson);
+        """.trimIndent()
+    }
+
+    fun getElementTapPointScript(targets: List<String>): String {
+        val arrJson = JSONArray(targets).toString()
+        return """
+        (function(targetList){
+          const queryDeep = (s) => {
+            const out = [];
+            const visit = (root) => {
+              if (!root || typeof root.querySelectorAll !== 'function') return;
+              try { out.push(...Array.from(root.querySelectorAll(s))); } catch { return; }
+              const all = root.querySelectorAll('*');
+              for (let i = 0; i < all.length; i++) if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+            };
+            visit(document);
+            return out;
+          };
+          const isVisible = (node) => {
+            if (!node) return false;
+            let cur = node;
+            while (cur && cur.nodeType === 1) {
+              const s = window.getComputedStyle(cur);
+              if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+              cur = cur.parentElement;
+            }
+            const r = node.getBoundingClientRect();
+            return r.width > 2 && r.height > 2;
+          };
+          const getLabel = (n) => (n.innerText || n.textContent || n.value || n.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          for (const target of targetList) {
+            try {
+              const bySel = queryDeep(target).find(isVisible);
+              if (bySel) {
+                bySel.scrollIntoView({ block: 'center', behavior: 'instant' });
+                const r = bySel.getBoundingClientRect();
+                return JSON.stringify({ ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 });
+              }
+            } catch {}
+            const needle = String(target).toLowerCase();
+            const interactive = queryDeep('button, [role="button"], label, a, input[type="button"], input[type="submit"], [tabindex="0"]').filter(isVisible);
+            const hit = interactive.find(n => getLabel(n).includes(needle));
+            if (hit) {
+              hit.scrollIntoView({ block: 'center', behavior: 'instant' });
+              const r = hit.getBoundingClientRect();
+              return JSON.stringify({ ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 });
+            }
+          }
+          return JSON.stringify({ ok: false });
+        })($arrJson);
+        """.trimIndent()
+    }
+
     fun detectRateLimitScript(): String = """
         (function(){
           const url = (window.location.href || '').toLowerCase();

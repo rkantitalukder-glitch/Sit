@@ -115,6 +115,24 @@ class WebViewAutomationBridge {
         json?.optBoolean("ready", false) ?: isPageLoaded
     }
 
+    suspend fun tapCssPoint(cssX: Float, cssY: Float) = withContext(Dispatchers.Main) {
+        val wv = webView ?: return@withContext
+        val density = wv.resources.displayMetrics.density
+        val x = (cssX * density).coerceIn(1f, (wv.width - 1).coerceAtLeast(1).toFloat())
+        val y = (cssY * density).coerceIn(1f, (wv.height - 1).coerceAtLeast(1).toFloat())
+        val downTime = android.os.SystemClock.uptimeMillis()
+        val down = android.view.MotionEvent.obtain(
+            downTime, downTime, android.view.MotionEvent.ACTION_DOWN, x, y, 0
+        )
+        val up = android.view.MotionEvent.obtain(
+            downTime, downTime + 60L, android.view.MotionEvent.ACTION_UP, x, y, 0
+        )
+        wv.dispatchTouchEvent(down)
+        wv.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+    }
+
     fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
     }

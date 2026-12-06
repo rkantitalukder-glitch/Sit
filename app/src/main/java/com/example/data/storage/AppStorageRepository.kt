@@ -17,6 +17,8 @@ class AppStorageRepository(private val context: Context) {
     private val vaultFile = File(context.filesDir, "vault_accounts.json")
     private val extensionsFile = File(context.filesDir, "extensions_store.json")
     private val extStorageFile = File(context.filesDir, "extension_kv_storage.json")
+    private val extensionsRootDir = File(context.filesDir, "extensions")
+    private val selfieUploadFile = File(context.filesDir, "selfie_upload.jpg")
 
     fun loadSettings(): AppSettings = synchronized(lock) {
         if (!settingsFile.exists()) return AppSettings()
@@ -33,7 +35,8 @@ class AppStorageRepository(private val context: Context) {
                 desktopUserAgent = obj.optBoolean("desktopUserAgent", false),
                 autoLoop = obj.optBoolean("autoLoop", true),
                 blockMedia = obj.optBoolean("blockMedia", true),
-                pollTimeoutSec = obj.optInt("pollTimeoutSec", 120)
+                pollTimeoutSec = obj.optInt("pollTimeoutSec", 120),
+                useCustomSelfie = obj.optBoolean("useCustomSelfie", false)
             )
         } catch (_: Exception) {
             AppSettings()
@@ -51,8 +54,47 @@ class AppStorageRepository(private val context: Context) {
             put("autoLoop", settings.autoLoop)
             put("blockMedia", settings.blockMedia)
             put("pollTimeoutSec", settings.pollTimeoutSec)
+            put("useCustomSelfie", settings.useCustomSelfie)
         }
         settingsFile.writeText(obj.toString(2))
+    }
+
+    fun ensureSelfieUploadFile(): File = synchronized(lock) {
+        if (!selfieUploadFile.exists() || selfieUploadFile.length() == 0L) {
+            context.assets.open("default_selfie.jpg").use { input ->
+                selfieUploadFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+        }
+        selfieUploadFile
+    }
+
+    fun saveCustomSelfieBytes(bytes: ByteArray): File = synchronized(lock) {
+        selfieUploadFile.writeBytes(bytes)
+        selfieUploadFile
+    }
+
+    fun resetSelfieToDefault(): File = synchronized(lock) {
+        context.assets.open("default_selfie.jpg").use { input ->
+            selfieUploadFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        selfieUploadFile
+    }
+
+    fun getExtensionDir(installDirName: String): File {
+        if (!extensionsRootDir.exists()) extensionsRootDir.mkdirs()
+        return File(extensionsRootDir, installDirName)
+    }
+
+    fun deleteExtensionDir(installDirName: String) {
+        if (installDirName.isBlank()) return
+        runCatching {
+            val dir = File(extensionsRootDir, installDirName)
+            if (dir.exists()) dir.deleteRecursively()
+        }
     }
 
     fun loadSavedAccounts(): List<SavedAccount> = synchronized(lock) {
@@ -213,34 +255,49 @@ class AppStorageRepository(private val context: Context) {
             put("isEnabled", ext.isEnabled)
             put("permissions", JSONArray(ext.permissions))
             put("hostPermissions", JSONArray(ext.hostPermissions))
+            put("popupPath", ext.popupPath ?: JSONObject.NULL)
+            put("iconPath", ext.iconPath ?: JSONObject.NULL)
+            put("backgroundPath", ext.backgroundPath ?: JSONObject.NULL)
             put("popupHtml", ext.popupHtml ?: JSONObject.NULL)
             put("backgroundScript", ext.backgroundScript ?: JSONObject.NULL)
             put("manifestJson", ext.manifestJson)
+            put("fileCount", ext.fileCount)
+            put("totalBytes", ext.totalBytes)
+            put("defaultLocale", ext.defaultLocale)
+            put("installDirName", ext.installDirName)
             put("installedAt", ext.installedAt)
             put("popupScriptFiles", JSONObject().apply {
-                ext.popupScriptFiles.forEach { (k, v) -> put(k, v) }
+                if (ext.installDirName.isBlank()) {
+                    ext.popupScriptFiles.forEach { (k, v) -> put(k, v) }
+                }
             })
             put("contentScripts", JSONArray().apply {
                 ext.contentScripts.forEach { cs ->
                     put(JSONObject().apply {
                         put("matches", JSONArray(cs.matches))
                         put("excludeMatches", JSONArray(cs.excludeMatches))
+                        put("jsFiles", JSONArray(cs.jsFiles))
+                        put("cssFiles", JSONArray(cs.cssFiles))
                         put("runAt", cs.runAt)
                         put("allFrames", cs.allFrames)
                         put("jsContents", JSONArray().apply {
-                            cs.jsContents.forEach { (name, code) ->
-                                put(JSONObject().apply {
-                                    put("name", name)
-                                    put("code", code)
-                                })
+                            if (cs.jsFiles.isEmpty()) {
+                                cs.jsContents.forEach { (name, code) ->
+                                    put(JSONObject().apply {
+                                        put("name", name)
+                                        put("code", code)
+                                    })
+                                }
                             }
                         })
                         put("cssContents", JSONArray().apply {
-                            cs.cssContents.forEach { (name, code) ->
-                                put(JSONObject().apply {
-                                    put("name", name)
-                                    put("code", code)
-                                })
+                            if (cs.cssFiles.isEmpty()) {
+                                cs.cssContents.forEach { (name, code) ->
+                                    put(JSONObject().apply {
+                                        put("name", name)
+                                        put("code", code)
+                                    })
+                                }
                             }
                         })
                     })
@@ -267,6 +324,8 @@ class AppStorageRepository(private val context: Context) {
             ExtensionContentScript(
                 matches = csObj.optJSONArray("matches").toStringList(),
                 excludeMatches = csObj.optJSONArray("excludeMatches").toStringList(),
+                jsFiles = csObj.optJSONArray("jsFiles").toStringList(),
+                cssFiles = csObj.optJSONArray("cssFiles").toStringList(),
                 runAt = csObj.optString("runAt", "document_idle"),
                 allFrames = csObj.optBoolean("allFrames", false),
                 jsContents = (0 until jsArr.length()).mapNotNull { j ->
@@ -300,10 +359,17 @@ class AppStorageRepository(private val context: Context) {
             permissions = obj.optJSONArray("permissions").toStringList(),
             hostPermissions = obj.optJSONArray("hostPermissions").toStringList(),
             contentScripts = contentScripts,
+            popupPath = if (obj.isNull("popupPath")) null else obj.optString("popupPath").takeIf { it.isNotBlank() },
+            iconPath = if (obj.isNull("iconPath")) null else obj.optString("iconPath").takeIf { it.isNotBlank() },
+            backgroundPath = if (obj.isNull("backgroundPath")) null else obj.optString("backgroundPath").takeIf { it.isNotBlank() },
             popupHtml = if (obj.isNull("popupHtml")) null else obj.optString("popupHtml"),
             popupScriptFiles = popupScripts,
             backgroundScript = if (obj.isNull("backgroundScript")) null else obj.optString("backgroundScript"),
             manifestJson = obj.optString("manifestJson", ""),
+            fileCount = obj.optInt("fileCount", 0),
+            totalBytes = obj.optLong("totalBytes", 0L),
+            defaultLocale = obj.optString("defaultLocale", "en"),
+            installDirName = obj.optString("installDirName", ""),
             installedAt = obj.optLong("installedAt", System.currentTimeMillis())
         )
     }
