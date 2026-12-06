@@ -23,32 +23,52 @@ jobs:
           java-version: '21'
           cache: gradle
 
-      - name: Configure Android SDK & Licenses
+      - name: Configure Android SDK & Packages
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "Using ANDROID_HOME=$SDK_DIR"
-          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          mkdir -p "$SDK_DIR/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n8933bad161af4178b1185d1a37fbf41ea5269c55\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_DIR/licenses/google-gdk-license"
+
           SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1)
           fi
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            yes | "$SDKMANAGER" --install "platforms;android-36.1" "build-tools;36.0.0" "platform-tools"
           fi
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools"
 
       - name: Prepare keystore and env
         run: |
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
             base64 -d debug.keystore.base64 > debug.keystore
           fi
+          keytool -list -keystore debug.keystore -storepass android
           touch .env
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --console=plain \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m" \
+            -Dorg.gradle.workers.max=2 2>&1 | tee gradle-build.log || {
+              echo "=== GRADLE FAILURE SUMMARY ==="
+              grep -A 40 "FAILURE: Build failed" gradle-build.log || tail -n 80 gradle-build.log
+              exit 1
+            }
 
       - name: Prepare APK filename
         run: cp app/build/outputs/apk/debug/app-debug.apk MetaAutoTask-debug.apk
